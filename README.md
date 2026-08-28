@@ -2,7 +2,7 @@
 
 ### Toma de asistencia automática para Zoom
 
-Una extensión de Google Chrome para tomar asistencia automáticamente en reuniones de Zoom web. Compara a los participantes conectados con tu lista de alumnos en formato CSV, y genera un reporte d[...]
+Una extensión de Google Chrome para tomar asistencia automáticamente en reuniones de Zoom web. Compara a los participantes conectados con tu lista de alumnos en formato xlsx, y devuelve una copia del archivo con sus asistencias marcadas.
 
 ---
 
@@ -13,13 +13,11 @@ Una extensión de Google Chrome para tomar asistencia automáticamente en reunio
 - La carpeta `extension` incluida en este proyecto.
 
 > [!NOTE]
-> ¡No necesitas instalar Python, servidores ni ninguna otra herramienta extra para usar la extensión! Todo corre localmente en tu navegador.
+Todo corre localmente en tu navegador.
 
 ---
 
-## Instalación (Solo la primera vez — 2 minutos)
-
-## Instalación (Solo la primera vez — 2 minutos)
+## Instalación
 
 1. **Abre Google Chrome** e ingresa a la siguiente dirección:
    ```text
@@ -37,9 +35,7 @@ Una extensión de Google Chrome para tomar asistencia automáticamente en reunio
 
 ---
 
-## Uso en cada clase (30 segundos)
-
-## Uso en cada clase (30 segundos)
+## Uso en cada clase
 
 ### Paso Previo: Preparar el listado de alumnos
 
@@ -91,8 +87,6 @@ Si eres desarrollador y deseas correr la API local en FastAPI o compilar la apli
    - Ejecuta `empaquetar.bat` para crear un archivo comprimido de distribución.
 
 ---
-
-## Solución de Problemas
 
 ## Solución de Problemas
 
