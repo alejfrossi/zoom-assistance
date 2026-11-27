@@ -2,13 +2,13 @@
 <html lang="es">
   <head>
     <meta charset="UTF-8" />
-    <title>Zoom Attendance Tracker</title>
+    <title>AssistCheck</title>
     <style>
       * { box-sizing: border-box; margin: 0; padding: 0; }
 
       body {
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-        width: 340px;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        width: 360px;
         background: #0f1117;
         color: #e2e8f0;
         padding: 16px;
@@ -19,14 +19,33 @@
       .header {
         display: flex;
         align-items: center;
-        gap: 10px;
-        margin-bottom: 16px;
+        gap: 12px;
+        margin-bottom: 14px;
         padding-bottom: 12px;
         border-bottom: 1px solid #1e293b;
       }
-      .header img { width: 32px; height: 32px; border-radius: 8px; }
-      .header h1 { font-size: 14px; font-weight: 600; color: #f1f5f9; }
-      .header p { font-size: 11px; color: #64748b; }
+      .header img {
+        width: 36px;
+        height: 36px;
+        object-fit: contain;
+      }
+      .header-titles {
+        flex: 1;
+      }
+      .header h1 {
+        font-size: 15px;
+        font-weight: 700;
+        color: #f8fafc;
+        letter-spacing: -0.02em;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .header p {
+        font-size: 11px;
+        color: #64748b;
+        margin-top: 2px;
+      }
 
       /* File input */
       .file-label {
@@ -34,7 +53,7 @@
         font-size: 11px;
         color: #94a3b8;
         margin-bottom: 6px;
-        font-weight: 500;
+        font-weight: 600;
         text-transform: uppercase;
         letter-spacing: 0.05em;
       }
@@ -42,21 +61,29 @@
         display: flex;
         align-items: center;
         gap: 8px;
-        margin-bottom: 12px;
+        margin-bottom: 8px;
       }
-      #csvFileInput { display: none; }
+      #fileInput { display: none; }
       .file-btn {
-        padding: 7px 12px;
+        padding: 8px 12px;
         background: #1e293b;
         border: 1px solid #334155;
         border-radius: 6px;
-        color: #94a3b8;
+        color: #cbd5e1;
         cursor: pointer;
         font-size: 12px;
+        font-weight: 500;
         white-space: nowrap;
         transition: all 0.15s;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
       }
-      .file-btn:hover { background: #273548; border-color: #4f6b8a; }
+      .file-btn:hover {
+        background: #273548;
+        border-color: #38bdf8;
+        color: #f1f5f9;
+      }
       #fileName {
         color: #64748b;
         font-size: 11px;
@@ -65,13 +92,35 @@
         white-space: nowrap;
         flex: 1;
       }
-      #fileName.selected { color: #38bdf8; }
+      #fileName.selected {
+        color: #38bdf8;
+        font-weight: 500;
+      }
 
-      /* Main button */
+      /* File Details Card */
+      #fileDetails {
+        display: none;
+        background: #141a24;
+        border: 1px solid #1e293b;
+        border-radius: 6px;
+        padding: 8px 10px;
+        margin-bottom: 12px;
+        font-size: 11px;
+      }
+      .meta-row {
+        display: flex;
+        justify-content: space-between;
+        margin-bottom: 3px;
+        color: #94a3b8;
+      }
+      .meta-row:last-child { margin-bottom: 0; }
+      .meta-row strong { color: #e2e8f0; font-weight: 600; }
+
+      /* Process Button */
       #processBtn {
         width: 100%;
         padding: 10px;
-        background: linear-gradient(135deg, #2563eb, #1d4ed8);
+        background: linear-gradient(135deg, #0284c7, #2563eb);
         color: white;
         border: none;
         border-radius: 8px;
@@ -79,10 +128,32 @@
         font-size: 13px;
         font-weight: 600;
         transition: all 0.15s;
-        letter-spacing: 0.01em;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        box-shadow: 0 2px 8px rgba(37, 99, 235, 0.25);
       }
-      #processBtn:hover { background: linear-gradient(135deg, #3b82f6, #2563eb); transform: translateY(-1px); }
+      #processBtn:hover {
+        background: linear-gradient(135deg, #0ea5e9, #3b82f6);
+        transform: translateY(-1px);
+        box-shadow: 0 4px 12px rgba(37, 99, 235, 0.35);
+      }
       #processBtn:active { transform: translateY(0); }
+
+      /* Platform Badge */
+      .platform-badge {
+        display: inline-block;
+        margin: 10px auto 0 auto;
+        padding: 3px 10px;
+        border-radius: 12px;
+        font-size: 11px;
+        font-weight: 600;
+        background: #1e293b;
+        color: #38bdf8;
+        border: 1px solid #334155;
+        text-align: center;
+      }
 
       /* Status */
       .status {
@@ -94,8 +165,9 @@
         display: flex;
         align-items: center;
         gap: 6px;
+        line-height: 1.35;
       }
-      .status.loading { background: #1e293b; color: #94a3b8; }
+      .status.loading { background: #1e293b; color: #94a3b8; border: 1px solid #334155; }
       .status.success { background: #052e16; color: #4ade80; border: 1px solid #166534; }
       .status.warning { background: #2d1b00; color: #f59e0b; border: 1px solid #78350f; }
       .status.error   { background: #2d0f0f; color: #f87171; border: 1px solid #7f1d1d; }
@@ -104,7 +176,8 @@
       #summary {
         margin-top: 10px;
         font-size: 11px;
-        color: #64748b;
+        font-weight: 600;
+        color: #94a3b8;
         text-align: center;
       }
 
@@ -114,14 +187,14 @@
         margin-top: 10px;
       }
       .table-wrap {
-        max-height: 200px;
+        max-height: 180px;
         overflow-y: auto;
         border: 1px solid #1e293b;
         border-radius: 6px;
       }
-      .table-wrap::-webkit-scrollbar { width: 4px; }
+      .table-wrap::-webkit-scrollbar { width: 5px; }
       .table-wrap::-webkit-scrollbar-track { background: #0f1117; }
-      .table-wrap::-webkit-scrollbar-thumb { background: #334155; border-radius: 2px; }
+      .table-wrap::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
 
       table { width: 100%; border-collapse: collapse; }
       th {
@@ -134,11 +207,13 @@
         background: #0d1421;
         position: sticky;
         top: 0;
+        z-index: 2;
       }
-      td { padding: 5px 8px; border-top: 1px solid #1a2433; }
+      td { padding: 5px 8px; border-top: 1px solid #1a2433; font-size: 11px; }
       tr:hover td { background: #141c2b; }
-      td.nombre { color: #e2e8f0; }
-      td.presente { color: #4ade80; }
+      td.nombre { color: #f1f5f9; }
+      .matched-sub { font-size: 10px; color: #64748b; margin-left: 4px; }
+      td.presente { color: #4ade80; font-weight: 600; }
       td.ausente  { color: #f87171; }
       td.cam-on   { color: #34d399; }
       td.cam-off  { color: #64748b; }
@@ -147,37 +222,47 @@
       #downloadBtn {
         display: none;
         width: 100%;
-        margin-top: 8px;
-        padding: 8px;
-        background: #052e16;
-        color: #4ade80;
+        margin-top: 10px;
+        padding: 9px;
+        background: #064e1d;
+        color: #86efac;
         border: 1px solid #166534;
         border-radius: 6px;
         cursor: pointer;
         font-size: 12px;
         font-weight: 600;
         transition: all 0.15s;
+        text-align: center;
       }
-      #downloadBtn:hover { background: #064e1d; }
+      #downloadBtn:hover {
+        background: #0d6328;
+        color: #bbf7d0;
+      }
     </style>
   </head>
   <body>
     <div class="header">
-      <img src="icons/icon48.png" alt="Logo" />
-      <div>
-        <h1>Zoom Attendance Tracker</h1>
-        <p>Asistencia automática en reuniones de Zoom</p>
+      <img src="icons/icon48.png" alt="AssistCheck Logo" />
+      <div class="header-titles">
+        <h1>AssistCheck</h1>
+        <p>Asistencia en Meet, Zoom, Discord y más</p>
       </div>
     </div>
 
-    <label class="file-label" for="csvFileInput">Lista de alumnos (CSV)</label>
+    <label class="file-label" for="fileInput">Planilla de alumnos (Excel / CSV)</label>
     <div class="file-row">
-      <label class="file-btn" for="csvFileInput">📂 Elegir archivo</label>
-      <input type="file" id="csvFileInput" accept=".csv,.txt" />
+      <label class="file-btn" for="fileInput">📊 Elegir archivo</label>
+      <input type="file" id="fileInput" accept=".xlsx,.xls,.csv" />
       <span id="fileName">Ningún archivo seleccionado</span>
     </div>
 
+    <div id="fileDetails"></div>
+
     <button id="processBtn">⚡ Escanear y procesar asistencia</button>
+
+    <div style="text-align: center;">
+      <div id="platformBadge" class="platform-badge" style="display:none;"></div>
+    </div>
 
     <div id="status" class="status loading" style="display:none;"></div>
     <div id="summary"></div>
@@ -197,39 +282,11 @@
       </div>
     </div>
 
-    <button id="downloadBtn">⬇ Descargar reporte CSV</button>
+    <button id="downloadBtn">⬇ Descargar Excel actualizado (.xlsx)</button>
 
-    <script>
-      // Mostrar nombre del archivo seleccionado
-      document.getElementById("csvFileInput").addEventListener("change", function () {
-        const label = document.getElementById("fileName");
-        if (this.files.length > 0) {
-          label.textContent = this.files[0].name;
-          label.className = "selected";
-        } else {
-          label.textContent = "Ningún archivo seleccionado";
-          label.className = "";
-        }
-        // Ocultar resultados anteriores al cambiar archivo
-        document.getElementById("resultSection").style.display = "none";
-        document.getElementById("downloadBtn").style.display = "none";
-        document.getElementById("status").style.display = "none";
-        document.getElementById("summary").textContent = "";
-      });
-
-      // Mostrar/ocultar el status con helper
-      const _origSetStatus = window.setStatus;
-      document.addEventListener("DOMContentLoaded", () => {
-        const statusDiv = document.getElementById("status");
-        // Hacer el status visible cuando se llama
-        const origSetStatus = window.setStatus;
-        window.setStatus = (type, msg) => {
-          statusDiv.style.display = "flex";
-          statusDiv.textContent = msg;
-          statusDiv.className = "status " + type;
-        };
-      });
-    </script>
+    <!-- SheetJS (Excel) -->
+    <script src="xlsx.full.min.js"></script>
+    <!-- Lógica de AssistCheck -->
     <script src="popup.js"></script>
   </body>
 </html>

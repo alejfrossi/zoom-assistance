@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Zoom Attendance Tracker",
-  "version": "2.0",
-  "description": "Tomá asistencia automáticamente en reuniones de Zoom. Compará los participantes con tu lista de alumnos y descargá un reporte CSV con asistencia y estado de cámara.",
+  "name": "AssistCheck",
+  "version": "3.0",
+  "description": "Toma de asistencia automática para cualquier plataforma de videollamadas en el navegador (Google Meet, Zoom, Discord, etc.). Procesa tu archivo Excel, marca asistencia y añade la fecha actual.",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
@@ -15,13 +15,13 @@
       "48": "icons/icon48.png",
       "128": "icons/icon128.png"
     },
-    "default_title": "Zoom Attendance Tracker"
+    "default_title": "AssistCheck"
   },
   "permissions": [
     "activeTab",
     "scripting"
   ],
   "host_permissions": [
-    "https://*.zoom.us/*"
+    "<all_urls>"
   ]
 }

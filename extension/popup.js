@@ -1,121 +1,202 @@
 // ============================================================
-// Zoom Attendance Tracker — popup.js
-// Toda la lógica corre en el browser. Sin servidor externo.
+// AssistCheck — popup.js
+// Toma de asistencia automática multiplataforma (Meet, Zoom, Discord, etc.)
+// Procesa archivos Excel (.xlsx/.xls) y CSV. 100% en el navegador.
 // ============================================================
 
 document.addEventListener("DOMContentLoaded", () => {
+  const fileInput = document.getElementById("fileInput");
+  const fileNameLabel = document.getElementById("fileName");
+  const fileDetails = document.getElementById("fileDetails");
   const processBtn = document.getElementById("processBtn");
   const statusDiv = document.getElementById("status");
-  const fileInput = document.getElementById("csvFileInput");
+  const summaryDiv = document.getElementById("summary");
+  const platformBadge = document.getElementById("platformBadge");
   const resultSection = document.getElementById("resultSection");
   const resultBody = document.getElementById("resultBody");
   const downloadBtn = document.getElementById("downloadBtn");
-  const summaryDiv = document.getElementById("summary");
 
-  let reporteCSV = null; // Guardamos el CSV generado para el botón de descarga
+  // Estado en memoria
+  let loadedFileData = null;   // { arrayBuffer, workbook, fileType, fileName, sheetName, colAlumnos, colAsistencia, headerRow, alumnosList }
+  let processedBlob = null;
+  let processedFileName = "";
 
-  processBtn.addEventListener("click", async () => {
-    if (fileInput.files.length === 0) {
-      setStatus("warning", "Por favor, cargá el archivo CSV primero.");
+  // ── 1. Manejo de archivo (Excel / CSV) ─────────────────────
+  fileInput.addEventListener("change", async (e) => {
+    resetState();
+    const file = e.target.files[0];
+    if (!file) {
+      fileNameLabel.textContent = "Ningún archivo seleccionado";
+      fileNameLabel.className = "";
+      fileDetails.style.display = "none";
       return;
     }
 
-    setStatus("loading", "Escaneando participantes de Zoom...");
-    resultSection.style.display = "none";
-    downloadBtn.style.display = "none";
-    reporteCSV = null;
+    fileNameLabel.textContent = file.name;
+    fileNameLabel.className = "selected";
 
     try {
-      // 1. Obtener participantes de Zoom desde el DOM de la pestaña activa
+      setStatus("loading", "Leyendo archivo...");
+      const buffer = await file.arrayBuffer();
+      const workbook = XLSX.read(buffer, { type: "array", cellStyles: true, cellFormula: true, cellNF: true });
+
+      const firstSheetName = workbook.SheetNames[0];
+      const sheet = workbook.Sheets[firstSheetName];
+      const analysis = analyzeWorksheet(sheet);
+
+      if (analysis.alumnosList.length === 0) {
+        setStatus("warning", "No se detectaron nombres de alumnos en la hoja. Verificá el formato.");
+        fileDetails.style.display = "none";
+        return;
+      }
+
+      loadedFileData = {
+        arrayBuffer: buffer,
+        workbook: workbook,
+        fileName: file.name,
+        fileType: file.name.endsWith(".csv") ? "csv" : "xlsx",
+        sheetName: firstSheetName,
+        colAlumnos: analysis.colAlumnos,
+        colAsistencia: analysis.colAsistencia,
+        headerRow: analysis.headerRow,
+        alumnosList: analysis.alumnosList,
+      };
+
+      const colLetraAlumnos = XLSX.utils.encode_col(analysis.colAlumnos);
+      const colLetraAsist = XLSX.utils.encode_col(analysis.colAsistencia);
+
+      fileDetails.style.display = "block";
+      fileDetails.innerHTML = `
+        <div class="meta-row"><span>Hoja:</span> <strong>${firstSheetName}</strong></div>
+        <div class="meta-row"><span>Columna Alumnos:</span> <strong>Col ${colLetraAlumnos}</strong> (${analysis.alumnosList.length} detectados)</div>
+        <div class="meta-row"><span>Columna Asistencia:</span> <strong>Col ${colLetraAsist}</strong> (adyacente)</div>
+        <div class="meta-row"><span>Fecha:</span> <strong>${getFechaActual()}</strong> (en fila de encabezado)</div>
+      `;
+
+      setStatus("success", `Archivo cargado: ${analysis.alumnosList.length} alumnos encontrados.`);
+    } catch (err) {
+      console.error("[AssistCheck] Error leyendo archivo:", err);
+      setStatus("error", "Error al leer el archivo Excel/CSV: " + err.message);
+    }
+  });
+
+  // ── 2. Procesar asistencia con la llamada ─────────────────
+  processBtn.addEventListener("click", async () => {
+    if (!loadedFileData) {
+      setStatus("warning", "Por favor, cargá primero un archivo Excel (.xlsx/.xls) o CSV con la lista de alumnos.");
+      return;
+    }
+
+    setStatus("loading", "Detectando llamada y participantes en la pestaña activa...");
+    resultSection.style.display = "none";
+    downloadBtn.style.display = "none";
+    platformBadge.style.display = "none";
+
+    try {
+      // 1. Obtener la pestaña activa
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (!tab) {
+        setStatus("error", "No se encontró una pestaña activa.");
+        return;
+      }
+
+      // 2. Inyectar el scraper universal en todos los frames
       const injectionResults = await chrome.scripting.executeScript({
         target: { tabId: tab.id, allFrames: true },
-        func: scrapeZoomDataFull,
+        func: scrapeCallDataUniversal,
       });
 
-      // Buscar el frame que devolvió datos reales
-      let zoomData = null;
-      for (const frameResult of injectionResults) {
-        const r = frameResult.result;
-        if (r && !r.error && Object.keys(r).length > 0) {
-          zoomData = r;
+      // 3. Buscar el frame que devolvió participantes
+      let callData = null;
+      for (const fr of injectionResults) {
+        if (fr.result && fr.result.count > 0) {
+          callData = fr.result;
           break;
         }
       }
 
-      if (!zoomData) {
-        const firstError = injectionResults.find(r => r.result && r.result.error);
-        setStatus("warning", firstError
-          ? firstError.result.error
-          : "No se detectó la lista. Abrí el panel 'Participantes' en Zoom."
-        );
+      // Si ningún frame tuvo participantes, ver si alguno reconoció la plataforma
+      if (!callData) {
+        const identified = injectionResults.find(r => r.result && r.result.platform && r.result.platform !== "Desconocida");
+        const platName = identified ? identified.result.platform : "la videollamada";
+        setStatus("warning", `No se detectaron participantes. Abrí el panel de "Participantes" o "Personas" en ${platName} e intentá nuevamente.`);
         return;
       }
 
-      setStatus("loading", `${Object.keys(zoomData).length} participantes detectados. Procesando CSV...`);
+      // Mostrar badge de la plataforma detectada
+      platformBadge.style.display = "inline-block";
+      platformBadge.textContent = `${callData.platform} • ${callData.count} participantes`;
 
-      // 2. Leer y parsear el CSV de la lista de alumnos
-      const csvText = await leerArchivo(fileInput.files[0]);
-      const alumnos = parsearCSV(csvText);
+      setStatus("loading", `Cruzando ${loadedFileData.alumnosList.length} alumnos con ${callData.count} participantes de ${callData.platform}...`);
 
-      if (alumnos.length === 0) {
-        setStatus("warning", "El archivo CSV está vacío o no tiene el formato correcto.");
-        return;
-      }
+      // 4. Cruzar asistencia con algoritmo de coincidencia flexible
+      const { resultados, resumen } = cruzarAsistencia(loadedFileData.alumnosList, callData.participants);
 
-      // 3. Procesar asistencia
-      const { filas, resumen } = procesarAsistencia(alumnos, zoomData);
+      // 5. Modificar el Excel original (misma planilla)
+      aplicarAsistenciaAExcel(loadedFileData, resultados);
 
-      // 4. Mostrar tabla de resultados en el popup
-      renderTabla(filas);
-      summaryDiv.textContent =
-        `Presentes: ${resumen.presentes} | Ausentes: ${resumen.ausentes} | Total: ${resumen.total}`;
+      // 6. Preparar archivo para descarga
+      prepararDescarga(loadedFileData);
+
+      // 7. Mostrar resultados en el popup
+      renderTabla(resultados);
+      summaryDiv.textContent = `Presentes: ${resumen.presentes} | Ausentes: ${resumen.ausentes} | Total: ${resumen.total}`;
       resultSection.style.display = "block";
-
-      // 5. Generar CSV en memoria
-      reporteCSV = generarCSV(filas);
       downloadBtn.style.display = "block";
 
-      setStatus("success", "¡Listo! Revisá el reporte y descargalo.");
+      setStatus("success", `¡Asistencia completada con éxito! Descargá tu Excel actualizado.`);
 
     } catch (err) {
-      console.error("[ZoomAttendance] Error:", err);
+      console.error("[AssistCheck] Error procesando:", err);
       setStatus("error", "Error inesperado: " + err.message);
     }
   });
 
-  // Botón de descarga separado del procesamiento
+  // ── 3. Descargar archivo procesado ────────────────────────
   downloadBtn.addEventListener("click", () => {
-    if (!reporteCSV) return;
-    const blob = new Blob(["\uFEFF" + reporteCSV], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
+    if (!processedBlob) return;
+    const url = URL.createObjectURL(processedBlob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "asistencia_procesada.csv";
+    a.download = processedFileName;
     document.body.appendChild(a);
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    setStatus("success", "¡Archivo descargado!");
+    setStatus("success", "¡Archivo descargado correctamente!");
   });
 
-  // ── Helpers de UI ──────────────────────────────────────────
+  // ── Helpers de Estado e Interfaz ──────────────────────────
+  function resetState() {
+    loadedFileData = null;
+    processedBlob = null;
+    processedFileName = "";
+    resultSection.style.display = "none";
+    downloadBtn.style.display = "none";
+    statusDiv.style.display = "none";
+    platformBadge.style.display = "none";
+    summaryDiv.textContent = "";
+  }
+
   function setStatus(type, msg) {
     statusDiv.style.display = "flex";
     statusDiv.textContent = msg;
     statusDiv.className = "status " + type;
   }
 
-  function renderTabla(filas) {
+  function renderTabla(resultados) {
     resultBody.innerHTML = "";
-    filas.slice(1).forEach(([nombre, asistencia, camara]) => {
+    resultados.forEach(item => {
       const tr = document.createElement("tr");
-      const presente = asistencia === "Presente";
-      const camOn = camara === "Encendida";
+      const presente = item.presente;
+      const camara = item.camara;
       tr.innerHTML = `
-        <td class="nombre">${nombre}</td>
-        <td class="${presente ? 'presente' : 'ausente'}">${presente ? "✓" : "✗"} ${asistencia}</td>
-        <td class="${camOn ? 'cam-on' : 'cam-off'}">${camOn ? "🟢" : "🔴"} ${camara}</td>
+        <td class="nombre" title="${item.nombreLlamada ? 'Detectado en llamada: ' + item.nombreLlamada : ''}">
+          ${item.nombreAlumno}
+          ${item.nombreLlamada && item.nombreLlamada !== item.nombreAlumno ? `<span class="matched-sub">(${item.nombreLlamada})</span>` : ''}
+        </td>
+        <td class="${presente ? 'presente' : 'ausente'}">${presente ? "✓ Presente" : "✗ Ausente"}</td>
+        <td class="${camara === 'Encendida' ? 'cam-on' : 'cam-off'}">${camara === 'Encendida' ? "🟢 On" : "🔴 Off"}</td>
       `;
       resultBody.appendChild(tr);
     });
@@ -123,260 +204,500 @@ document.addEventListener("DOMContentLoaded", () => {
 });
 
 // ============================================================
-// LÓGICA DE SCRAPING (se inyecta en la pestaña de Zoom)
-// IMPORTANTE: scrapeZoomDataFull debe ser completamente auto-contenida
-// porque chrome.scripting.executeScript con `func` inyecta UNA SOLA función
-// sin acceso al scope externo. Toda la lógica auxiliar va DENTRO de ella.
+// ANÁLISIS Y ACTUALIZACIÓN DE HOJA EXCEL
 // ============================================================
 
-/**
- * Función principal de scraping con scroll automático.
- * Auto-contenida: no depende de ninguna función externa.
- * Recorre toda la lista virtualizada de Zoom haciendo scroll progresivo
- * y recolectando participantes en cada posición.
- */
-async function scrapeZoomDataFull() {
-  const data = {};
-
-  // ── Helper interno: extraer items visibles en el DOM ────────────────────
-  function scrapeVisibleItems() {
-    let items = null;
-
-    // Estrategia 1: contenedor por ID
-    const container = document.getElementById("participants-ul");
-    if (container) {
-      items = container.querySelectorAll(".participants-li, [id^='participants-list-']");
-    }
-    // Estrategia 2: todo el documento
-    if (!items || items.length === 0) {
-      items = document.querySelectorAll(".participants-li, [id^='participants-list-']");
-    }
-    // Estrategia 3: por aria-label del contenedor de lista
-    if (!items || items.length === 0) {
-      const listContainer = document.querySelector(
-        '[aria-label="Participants list"], [aria-label="Lista de participantes"]'
-      );
-      if (listContainer) {
-        items = listContainer.querySelectorAll(
-          ".participants-li, [id^='participants-list-'], [role='application']"
-        );
-      }
-    }
-
-    if (!items || items.length === 0) return false;
-
-    items.forEach((el) => {
-      // Nombre desde span de display
-      const nameEl = el.querySelector(".participants-item__display-name");
-      let name = nameEl ? nameEl.innerText.trim() : "";
-
-      // Fallback: desde aria-label
-      const aria = el.getAttribute("aria-label") || "";
-      if (!name && aria) {
-        name = aria.split(",")[0].replace(/\s*\([^)]*\)/g, "").trim();
-      }
-
-      if (!name) return;
-
-      // Estado de cámara
-      const ariaLower = aria.toLowerCase();
-      const videoOffSvg  = el.querySelector('svg[class*="video-off"]');
-      const videoOnSvg   = el.querySelector('svg[class*="video-on"]');
-      const videoOffAria = ariaLower.includes("video off") || ariaLower.includes("video apagado");
-      const videoOnAria  = ariaLower.includes("video on")  || ariaLower.includes("video encendido");
-
-      let camera_on = true;
-      if (videoOffSvg || videoOffAria) camera_on = false;
-      else if (videoOnSvg || videoOnAria) camera_on = true;
-
-      // Solo registra la primera aparición (no sobreescribe)
-      if (!(name in data)) {
-        data[name] = { camera_on };
-      }
-    });
-
-    return true;
-  }
-
-  // ── Helper interno: encontrar contenedor scrolleable ────────────────────
-  function findScrollContainer() {
-    const candidates = [
-      document.getElementById("participants-ul"),
-      document.querySelector('[aria-label="Participants list"]'),
-      document.querySelector('[aria-label="Lista de participantes"]'),
-      document.querySelector(".participants-ul"),
-      document.querySelector(".participants-list"),
-      document.querySelector(".participant-list__container"),
-    ];
-    for (const el of candidates) {
-      if (el && el.scrollHeight > el.clientHeight) return el;
-    }
-    // Búsqueda genérica: ancestro scrolleable del primer item
-    const firstItem = document.querySelector(".participants-li, [id^='participants-list-']");
-    if (firstItem) {
-      let parent = firstItem.parentElement;
-      while (parent && parent !== document.body) {
-        if (parent.scrollHeight > parent.clientHeight + 5) return parent;
-        parent = parent.parentElement;
-      }
-    }
-    return null;
-  }
-
-  // ── Lectura inicial (posición de scroll = 0) ────────────────────────────
-  const foundInitial = scrapeVisibleItems();
-
-  if (!foundInitial) {
-    return {
-      error: "No se detectó la lista de participantes. Abrí el panel 'Participantes' en Zoom."
-    };
-  }
-
-  // ── Scroll automático para recorrer toda la lista virtualizada ──────────
-  const scrollEl = findScrollContainer();
-
-  if (scrollEl && scrollEl.scrollHeight > scrollEl.clientHeight) {
-    const scrollStep  = Math.max(scrollEl.clientHeight * 0.75, 100); // 75% del alto visible
-    const maxScroll   = scrollEl.scrollHeight - scrollEl.clientHeight;
-    const delayMs     = 120; // ms de espera para que el DOM virtualizado actualice
-
-    let currentScroll = 0;
-    while (currentScroll < maxScroll) {
-      currentScroll = Math.min(currentScroll + scrollStep, maxScroll);
-      scrollEl.scrollTop = currentScroll;
-      await new Promise(r => setTimeout(r, delayMs));
-      scrapeVisibleItems();
-    }
-
-    // Restaurar scroll al inicio para no desorientar al usuario
-    scrollEl.scrollTop = 0;
-    await new Promise(r => setTimeout(r, 80));
-  }
-
-  if (Object.keys(data).length === 0) {
-    return {
-      error: "No se detectó la lista de participantes. Abrí el panel 'Participantes' en Zoom."
-    };
-  }
-
-  return data;
+/** Obtiene la fecha actual en formato DD/MM/AAAA */
+function getFechaActual() {
+  const hoy = new Date();
+  const dd = String(hoy.getDate()).padStart(2, "0");
+  const mm = String(hoy.getMonth() + 1).padStart(2, "0");
+  const yyyy = hoy.getFullYear();
+  return `${dd}/${mm}/${yyyy}`;
 }
 
-// ============================================================
-// LÓGICA DE PROCESAMIENTO (corre en el contexto del popup)
-// ============================================================
+/**
+ * Analiza la hoja para detectar automáticamente la columna de alumnos,
+ * la fila de encabezado y la columna adyacente para asistencia.
+ */
+function analyzeWorksheet(sheet) {
+  const range = XLSX.utils.decode_range(sheet["!ref"] || "A1:A1");
+  const nameKeywords = ["alumno", "alumnos", "estudiante", "estudiantes", "nombre", "nombres", "apellido", "student", "name"];
 
-/** Lee un File como texto, detectando encoding automáticamente */
-function leerArchivo(file) {
-  return new Promise((resolve, reject) => {
-    // Intentar utf-8 primero, luego latin-1 si falla
-    const reader = new FileReader();
-    reader.onload = (e) => resolve(e.target.result);
-    reader.onerror = reject;
-    reader.readAsText(file, "UTF-8");
+  let bestCol = -1;
+  let bestHeaderRow = 0;
+  let maxScore = -1;
+  let bestAlumnos = [];
+
+  for (let c = range.s.c; c <= range.e.c; c++) {
+    let score = 0;
+    let headerRowCandidate = -1;
+    let rowsWithNames = [];
+
+    for (let r = range.s.r; r <= range.e.r; r++) {
+      const cellRef = XLSX.utils.encode_cell({ r, c });
+      const cell = sheet[cellRef];
+      if (!cell || cell.v === undefined || cell.v === null) continue;
+      const valStr = String(cell.v).trim();
+      if (!valStr) continue;
+
+      const norm = valStr.toLowerCase();
+      const isHeaderWord = nameKeywords.some(kw => norm.includes(kw));
+
+      if (headerRowCandidate === -1 && isHeaderWord) {
+        headerRowCandidate = r;
+        score += 40;
+      } else if (/[a-zA-ZáéíóúÁÉÍÓÚñÑ]/.test(valStr) && !/^\d+$/.test(valStr)) {
+        score += 1;
+        rowsWithNames.push({ row: r, nombre: valStr });
+      }
+    }
+
+    if (score > maxScore && rowsWithNames.length > 0) {
+      maxScore = score;
+      bestCol = c;
+      bestHeaderRow = headerRowCandidate !== -1 ? headerRowCandidate : (rowsWithNames[0].row > 0 ? rowsWithNames[0].row - 1 : 0);
+      bestAlumnos = rowsWithNames.filter(item => item.row > bestHeaderRow || headerRowCandidate === -1);
+    }
+  }
+
+  // Fallback a columna A si no se detectó nada con certeza
+  if (bestCol === -1) {
+    bestCol = range.s.c;
+    bestHeaderRow = range.s.r;
+    for (let r = range.s.r + 1; r <= range.e.r; r++) {
+      const cell = sheet[XLSX.utils.encode_cell({ r, c: bestCol })];
+      if (cell && cell.v) {
+        bestAlumnos.push({ row: r, nombre: String(cell.v).trim() });
+      }
+    }
+  }
+
+  // Columna de asistencia es inmediatamente la adyacente (a la derecha)
+  const colAsistencia = bestCol + 1;
+
+  return {
+    colAlumnos: bestCol,
+    colAsistencia: colAsistencia,
+    headerRow: bestHeaderRow,
+    alumnosList: bestAlumnos,
+  };
+}
+
+/**
+ * Modifica el mismo libro de Excel cargado:
+ * - Coloca la fecha actual en la casilla de encabezado de la columna de asistencia.
+ * - Escribe "Presente" o "Ausente" en cada fila correspondiente al alumno.
+ * - Expande el rango de la hoja para incluir la columna de asistencia.
+ */
+function aplicarAsistenciaAExcel(loadedData, resultados) {
+  const { workbook, sheetName, colAsistencia, headerRow } = loadedData;
+  const sheet = workbook.Sheets[sheetName];
+  const range = XLSX.utils.decode_range(sheet["!ref"] || "A1:A1");
+
+  // 1. Escribir fecha actual en la casilla de la grilla (encabezado de la columna de asistencia)
+  const fechaHoy = getFechaActual();
+  const dateCellRef = XLSX.utils.encode_cell({ r: headerRow, c: colAsistencia });
+  sheet[dateCellRef] = {
+    t: "s",
+    v: `Asistencia (${fechaHoy})`,
+  };
+
+  // 2. Escribir asistencia para cada alumno en su fila correspondiente
+  resultados.forEach(item => {
+    const cellRef = XLSX.utils.encode_cell({ r: item.row, c: colAsistencia });
+    sheet[cellRef] = {
+      t: "s",
+      v: item.presente ? "Presente" : "Ausente",
+    };
   });
+
+  // 3. Ajustar el rango de la hoja para abarcar la columna de asistencia
+  if (colAsistencia > range.e.c) {
+    range.e.c = colAsistencia;
+    sheet["!ref"] = XLSX.utils.encode_range(range);
+  }
 }
 
-/** Parsea un CSV y devuelve array de nombres (sin header) */
-function parsearCSV(text) {
-  const lineas = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-  if (lineas.length === 0) return [];
-  // Detectar si la primera línea es header (ej. "Nombre")
-  const primeraLinea = lineas[0].toLowerCase().replace(/"/g, "");
-  const tieneHeader = primeraLinea === "nombre" || primeraLinea === "name" || primeraLinea === "alumno";
-  return tieneHeader ? lineas.slice(1) : lineas;
+/** Prepara el Blob para descarga manteniendo el formato de Excel */
+function prepararDescarga(loadedData) {
+  const { workbook, fileName, fileType } = loadedData;
+  const fechaClean = getFechaActual().replace(/\//g, "-");
+  const baseName = fileName.replace(/\.[^/.]+$/, "");
+
+  if (fileType === "csv") {
+    // Si fue CSV, exportamos como nuevo CSV actualizado
+    const sheet = workbook.Sheets[loadedData.sheetName];
+    const csvContent = XLSX.utils.sheet_to_csv(sheet);
+    processedBlob = new Blob(["\uFEFF" + csvContent], { type: "text/csv;charset=utf-8;" });
+    processedFileName = `${baseName}_asistencia_${fechaClean}.csv`;
+  } else {
+    // Exportamos el mismo archivo Excel (.xlsx)
+    const excelBuffer = XLSX.write(workbook, { bookType: "xlsx", type: "array" });
+    processedBlob = new Blob([excelBuffer], {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+    processedFileName = `${baseName}_asistencia_${fechaClean}.xlsx`;
+  }
 }
+
+// ============================================================
+// ALGORITMO DE NORMALIZACIÓN Y COINCIDENCIA DE NOMBRES
+// ============================================================
 
 /**
- * Normaliza un nombre para comparación:
- * - Quita tildes/diacríticos
- * - Minúsculas, espacios limpios
- * - Remueve sufijos de Zoom: (yo), (anfitrión), (host), etc.
+ * Normaliza una cadena de texto:
+ * - Remueve tildes y diacríticos (María -> Maria)
+ * - Pasa a minúsculas
+ * - Remueve sufijos típicos de llamadas (yo, tu, anfitrión, host, etc.)
+ * - Remueve caracteres especiales y números aislados
  */
-function normalizar(nombre) {
-  if (!nombre) return "";
-  return nombre
-    .normalize("NFD")                          // descomponer caracteres
-    .replace(/[\u0300-\u036f]/g, "")           // quitar diacríticos
+function normalizar(texto) {
+  if (!texto) return "";
+  return texto
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "") // quita tildes
     .toLowerCase()
-    .replace(/\s*\((yo|anfitri[oó]n|coanfitri[oó]n|host|co-host|me|guest|invitado)[^)]*\)/gi, "")
+    .replace(/\s*\((yo|tu|tú|anfitrion|anfitrión|coanfitrion|coanfitrión|host|co-host|me|you|guest|invitado|organizador|presentador)[^)]*\)/gi, "")
+    .replace(/[^a-z0-9\s]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
 
 /**
- * Devuelve los tokens de un nombre normalizado (solo letras y números,
- * descartando tokens que sean puramente numéricos — ej. IDs de Zoom).
+ * Tokeniza un nombre descartando números puros y palabras conectoras (de, del, la, etc.)
  */
-function tokenizar(nombreNorm) {
-  return nombreNorm
+function tokenizar(textoNorm) {
+  const stopWords = new Set(["de", "del", "la", "las", "los", "y", "e"]);
+  return textoNorm
     .split(/\s+/)
-    .filter(t => t.length > 0 && !/^\d+$/.test(t)); // descarta tokens solo numéricos
+    .filter(t => t.length > 0 && !/^\d+$/.test(t) && !stopWords.has(t));
 }
 
 /**
- * Matching flexible entre el nombre del alumno y un nombre de Zoom.
- *
- * Reglas:
- * 1. Match exacto (normalizado) → presente.
- * 2. Subset de tokens: si todos los tokens del nombre más corto están
- *    contenidos en los tokens del nombre más largo → presente.
- *    Cubre casos como:
- *      - Lista: "Juan Gimenez"      ↔ Zoom: "Juan Pablo Gimenez"
- *      - Lista: "Juan Pablo Gimenez" ↔ Zoom: "Juan Gimenez"
- *      - Lista: "Juan Gimenez"      ↔ Zoom: "Juan Gimenez 4821"
+ * Compara el nombre del alumno con un nombre de la llamada.
+ * Reglas de coincidencia:
+ * 1. Igualdad exacta normalizada.
+ * 2. Inclusión completa de cadena (un nombre está contenido en el otro).
+ * 3. Subconjunto de tokens:
+ *    Ejemplo: Alumno "Juan Gimenez Rodriguez" vs Llamada "Juan Rodriguez"
+ *    -> Todos los tokens de la llamada ("juan", "rodriguez") están en el alumno. => COINCIDENCIA.
+ *    Ejemplo inverso: Alumno "Juan Rodriguez" vs Llamada "Juan Gimenez Rodriguez"
+ *    -> Todos los tokens del alumno están en la llamada. => COINCIDENCIA.
+ * 4. Tokens significativos compartidos: si comparten 2 o más palabras clave (>= 3 caracteres).
  */
-function coinciden(claveAlumno, claveZoom) {
-  if (claveAlumno === claveZoom) return true;
+function coinciden(nombreAlumno, nombreLlamada) {
+  const normA = normalizar(nombreAlumno);
+  const normL = normalizar(nombreLlamada);
 
-  const tokensAlumno = tokenizar(claveAlumno);
-  const tokensZoom   = tokenizar(claveZoom);
+  if (!normA || !normL) return false;
 
-  if (tokensAlumno.length === 0 || tokensZoom.length === 0) return false;
+  // 1. Igualdad exacta
+  if (normA === normL) return true;
 
-  // El conjunto más pequeño debe estar contenido en el más grande
-  const [menores, mayores] = tokensAlumno.length <= tokensZoom.length
-    ? [tokensAlumno, tokensZoom]
-    : [tokensZoom, tokensAlumno];
+  // 2. Inclusión directa como subcadena
+  if (normA.includes(normL) || normL.includes(normA)) return true;
 
-  return menores.every(t => mayores.includes(t));
+  const tokensA = tokenizar(normA);
+  const tokensL = tokenizar(normL);
+
+  if (tokensA.length === 0 || tokensL.length === 0) return false;
+
+  // 3. Subconjunto de tokens (el más corto debe estar contenido en el más largo)
+  const [menores, mayores] = tokensA.length <= tokensL.length
+    ? [tokensA, tokensL]
+    : [tokensL, tokensA];
+
+  const subsetMatch = menores.every(tokenMenor => {
+    // Coincidencia exacta de token
+    if (mayores.includes(tokenMenor)) return true;
+    // Coincidencia de inicial (ej. "g" con "gimenez")
+    if (tokenMenor.length === 1 && mayores.some(m => m.startsWith(tokenMenor))) return true;
+    return false;
+  });
+
+  if (subsetMatch) return true;
+
+  // 4. Múltiples tokens significativos compartidos (>= 2 palabras de 3+ letras)
+  const compartidos = tokensA.filter(t => t.length >= 3 && tokensL.includes(t));
+  if (compartidos.length >= 2) return true;
+
+  return false;
 }
 
-/** Compara la lista de alumnos contra los datos de Zoom y genera el reporte */
-function procesarAsistencia(alumnos, zoomData) {
-  // Normalizar las claves de zoomData una sola vez
-  const zoomEntries = Object.entries(zoomData).map(([nombre, info]) => ({
-    claveNorm: normalizar(nombre),
+/** Cruza la lista de alumnos con los participantes de la llamada */
+function cruzarAsistencia(alumnosList, callParticipants) {
+  const callEntries = Object.entries(callParticipants).map(([nombre, info]) => ({
+    nombreOriginal: nombre,
+    norm: normalizar(nombre),
     info,
   }));
 
-  const filas = [["Nombre", "Asistencia", "Cámara"]];
-  let presentes = 0, ausentes = 0;
+  const resultados = [];
+  let presentes = 0;
+  let ausentes = 0;
 
-  for (const alumno of alumnos) {
-    const nombre = alumno.replace(/^"|"$/g, "").trim(); // quitar comillas si las hay
-    if (!nombre) continue;
-
-    const claveAlumno = normalizar(nombre);
-
-    // Buscar coincidencia exacta primero, luego subset de tokens
-    const match = zoomEntries.find(({ claveNorm }) => coinciden(claveAlumno, claveNorm));
+  for (const item of alumnosList) {
+    const nombreAlumno = item.nombre;
+    const match = callEntries.find(p => coinciden(nombreAlumno, p.nombreOriginal));
 
     if (match) {
       presentes++;
-      filas.push([nombre, "Presente", match.info.camera_on ? "Encendida" : "Apagada"]);
+      resultados.push({
+        row: item.row,
+        nombreAlumno,
+        nombreLlamada: match.nombreOriginal,
+        presente: true,
+        camara: match.info.camera_on ? "Encendida" : "Apagada",
+      });
     } else {
       ausentes++;
-      filas.push([nombre, "Ausente", "Apagada"]);
+      resultados.push({
+        row: item.row,
+        nombreAlumno,
+        nombreLlamada: null,
+        presente: false,
+        camara: "Apagada",
+      });
     }
   }
 
-  return { filas, resumen: { presentes, ausentes, total: presentes + ausentes } };
+  return {
+    resultados,
+    resumen: { presentes, ausentes, total: presentes + ausentes },
+  };
 }
 
-/** Convierte un array de filas en un string CSV válido */
-function generarCSV(filas) {
-  return filas
-    .map(fila => fila.map(celda => `"${celda.replace(/"/g, '""')}"`).join(","))
-    .join("\r\n");
+// ============================================================
+// SCRAPER UNIVERSAL DE PARTICIPANTES (Se inyecta en la pestaña)
+// Esta función es 100% autocontenida: no depende de variables externas.
+// Soporta Google Meet, Zoom, Discord, Microsoft Teams, Jitsi y Genérico.
+// ============================================================
+async function scrapeCallDataUniversal() {
+  const hostname = window.location.hostname.toLowerCase();
+  const result = {
+    platform: "Desconocida",
+    participants: {},
+    count: 0,
+  };
+
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+  function addParticipant(rawName, cameraOn) {
+    if (!rawName) return;
+    let clean = rawName
+      .replace(/\s*\((yo|tu|tú|anfitrion|anfitrión|coanfitrion|coanfitrión|host|co-host|me|you|guest|invitado|organizador|presentador)[^)]*\)/gi, "")
+      .replace(/[\r\n\t]+/g, " ")
+      .trim();
+
+    const ignoreList = [
+      "participantes", "participants", "personas", "people", "miembros", "members",
+      "mute all", "silenciar a todos", "invitar", "invite", "chat", "levantar la mano",
+      "raise hand", "camara", "cámara", "microfono", "micrófono", "audio", "video", "detalles", "details"
+    ];
+    if (!clean || clean.length < 2 || ignoreList.includes(clean.toLowerCase())) return;
+    if (/^\d+$/.test(clean)) return;
+
+    const camVal = cameraOn !== null && cameraOn !== undefined ? Boolean(cameraOn) : true;
+
+    if (!(clean in result.participants)) {
+      result.participants[clean] = { camera_on: camVal };
+    } else if (camVal && !result.participants[clean].camera_on) {
+      result.participants[clean].camera_on = true;
+    }
+  }
+
+  // ── 1. GOOGLE MEET (meet.google.com) ───────────────────────
+  if (hostname.includes("meet.google.com")) {
+    result.platform = "Google Meet";
+
+    // A. Panel de Personas
+    const listItems = document.querySelectorAll(
+      'div[role="list"] div[role="listitem"], div[aria-label*="Personas" i] div[role="listitem"], div[aria-label*="People" i] div[role="listitem"]'
+    );
+    if (listItems && listItems.length > 0) {
+      listItems.forEach(item => {
+        const nameSpan = item.querySelector('span[class*="zWGUib"], span[jsname], span');
+        const name = nameSpan ? nameSpan.innerText.trim() : item.innerText.split("\n")[0].trim();
+        const videoOff = item.querySelector('i[class*="google-material-icons"][data-video-off], [aria-label*="cámara apagada" i], [aria-label*="camera off" i]');
+        addParticipant(name, !videoOff);
+      });
+    }
+
+    // Scroll en panel de personas si es virtualizado
+    const scrollableMeet = document.querySelector(
+      'div[role="tabpanel"], div[aria-label*="Personas" i], div[aria-label*="People" i], div[role="list"]'
+    );
+    if (scrollableMeet && scrollableMeet.scrollHeight > scrollableMeet.clientHeight) {
+      const step = Math.max(scrollableMeet.clientHeight * 0.75, 120);
+      const max = scrollableMeet.scrollHeight - scrollableMeet.clientHeight;
+      let curr = 0;
+      while (curr < max) {
+        curr = Math.min(curr + step, max);
+        scrollableMeet.scrollTop = curr;
+        await sleep(100);
+        const moreItems = scrollableMeet.querySelectorAll('div[role="listitem"]');
+        moreItems.forEach(item => {
+          const nameSpan = item.querySelector('span[class*="zWGUib"], span[jsname], span');
+          const name = nameSpan ? nameSpan.innerText.trim() : item.innerText.split("\n")[0].trim();
+          addParticipant(name, true);
+        });
+      }
+      scrollableMeet.scrollTop = 0;
+    }
+
+    // B. Mosaico de video / Tiles en pantalla
+    const selfNameEls = document.querySelectorAll("[data-self-name]");
+    selfNameEls.forEach(el => addParticipant(el.getAttribute("data-self-name"), true));
+
+    const participantTiles = document.querySelectorAll("[data-participant-id], [data-requested-participant-id]");
+    participantTiles.forEach(tile => {
+      const nameEl = tile.querySelector('span, div[class*="XE8e1b"], div[class*="poVWJY"]');
+      if (nameEl && nameEl.innerText) {
+        addParticipant(nameEl.innerText.split("\n")[0], true);
+      }
+    });
+  }
+
+  // ── 2. ZOOM WEB (*.zoom.us) ────────────────────────────────
+  else if (hostname.includes("zoom.us")) {
+    result.platform = "Zoom";
+
+    function scrapeVisibleZoom() {
+      let items = document.querySelectorAll("#participants-ul .participants-li, [id^='participants-list-'], .participants-li");
+      if (!items || items.length === 0) {
+        const container = document.querySelector('[aria-label="Participants list"], [aria-label="Lista de participantes"]');
+        if (container) {
+          items = container.querySelectorAll(".participants-li, [id^='participants-list-'], [role='listitem']");
+        }
+      }
+
+      items.forEach(el => {
+        const nameEl = el.querySelector(".participants-item__display-name");
+        let name = nameEl ? nameEl.innerText.trim() : "";
+        const aria = el.getAttribute("aria-label") || "";
+        if (!name && aria) {
+          name = aria.split(",")[0].replace(/\s*\([^)]*\)/g, "").trim();
+        }
+        if (!name) return;
+
+        const ariaLower = aria.toLowerCase();
+        const videoOffSvg = el.querySelector('svg[class*="video-off"]');
+        const videoOffAria = ariaLower.includes("video off") || ariaLower.includes("video apagado");
+        const camOn = !(videoOffSvg || videoOffAria);
+
+        addParticipant(name, camOn);
+      });
+    }
+
+    scrapeVisibleZoom();
+
+    // Scroll virtual de Zoom
+    const scrollEl = document.getElementById("participants-ul") ||
+      document.querySelector('[aria-label="Participants list"], [aria-label="Lista de participantes"], .participants-ul');
+    if (scrollEl && scrollEl.scrollHeight > scrollEl.clientHeight) {
+      const step = Math.max(scrollEl.clientHeight * 0.75, 100);
+      const max = scrollEl.scrollHeight - scrollEl.clientHeight;
+      let curr = 0;
+      while (curr < max) {
+        curr = Math.min(curr + step, max);
+        scrollEl.scrollTop = curr;
+        await sleep(120);
+        scrapeVisibleZoom();
+      }
+      scrollEl.scrollTop = 0;
+    }
+  }
+
+  // ── 3. DISCORD WEB (discord.com) ───────────────────────────
+  else if (hostname.includes("discord.com")) {
+    result.platform = "Discord";
+
+    // Usuarios en canal de voz / llamada
+    const voiceUsers = document.querySelectorAll('div[class*="voiceUser-"], div[class*="voiceUser"]');
+    voiceUsers.forEach(vu => {
+      const nameEl = vu.querySelector('span[class*="username-"], [class*="username"]');
+      const name = nameEl ? nameEl.innerText.trim() : vu.innerText.split("\n")[0].trim();
+      const videoOff = vu.querySelector('svg[class*="videoOff"], [aria-label*="cámara apagada" i]');
+      addParticipant(name, !videoOff);
+    });
+
+    // Miembros en lista lateral
+    const memberItems = document.querySelectorAll('div[class*="member-"], div[class*="memberInner-"]');
+    memberItems.forEach(mi => {
+      const nameEl = mi.querySelector('span[class*="username-"], [class*="nameAndDecorators-"]');
+      const name = nameEl ? nameEl.innerText.trim() : mi.innerText.split("\n")[0].trim();
+      addParticipant(name, true);
+    });
+  }
+
+  // ── 4. MICROSOFT TEAMS (teams.microsoft.com / teams.live.com)
+  else if (hostname.includes("teams.microsoft.com") || hostname.includes("teams.live.com")) {
+    result.platform = "Microsoft Teams";
+
+    const rosterItems = document.querySelectorAll(
+      '[data-tid="roster-participant"], [data-tid="participant-item"], div[role="treeitem"], div[role="listitem"]'
+    );
+    rosterItems.forEach(item => {
+      const nameEl = item.querySelector('[data-tid="roster-avatar-name"], span[data-tid*="name"], span');
+      const name = nameEl ? nameEl.innerText.trim() : item.innerText.split("\n")[0].trim();
+      addParticipant(name, true);
+    });
+
+    const videoTiles = document.querySelectorAll('[data-tid="video-tile-avatar"], span[data-tid="tile-display-name"]');
+    videoTiles.forEach(tile => addParticipant(tile.innerText.trim(), true));
+  }
+
+  // ── 5. JITSI MEET ──────────────────────────────────────────
+  else if (hostname.includes("meet.jit.si") || hostname.includes("8x8.vc") || document.querySelector(".videocontainer")) {
+    result.platform = "Jitsi Meet";
+    const jitsiNames = document.querySelectorAll(".participant-item, .displayname, .videocontainer span.displayname");
+    jitsiNames.forEach(el => addParticipant(el.innerText.trim(), true));
+  }
+
+  // ── 6. CUALQUIER OTRA PLATAFORMA (Genérico) ────────────────
+  if (Object.keys(result.participants).length === 0) {
+    if (result.platform === "Desconocida") {
+      result.platform = "Web (" + (document.title || hostname) + ")";
+    }
+
+    // Buscar paneles y listas de asistentes
+    const containers = document.querySelectorAll(
+      '[aria-label*="participant" i], [aria-label*="participante" i], ' +
+      '[aria-label*="people" i], [aria-label*="persona" i], ' +
+      '[aria-label*="member" i], [aria-label*="miembro" i], ' +
+      '[aria-label*="roster" i], [aria-label*="asistent" i]'
+    );
+
+    containers.forEach(cont => {
+      const items = cont.querySelectorAll('[role="listitem"], li, tr, [role="treeitem"]');
+      if (items.length > 0) {
+        items.forEach(it => {
+          const firstSpan = it.querySelector("span, strong, p, div");
+          const text = firstSpan ? firstSpan.innerText.trim() : it.innerText.split("\n")[0].trim();
+          addParticipant(text, true);
+        });
+      } else {
+        const lines = cont.innerText.split("\n");
+        lines.forEach(line => addParticipant(line.trim(), true));
+      }
+    });
+
+    // Buscar nombres sobre elementos de video
+    const videos = document.querySelectorAll("video");
+    videos.forEach(v => {
+      let p = v.parentElement;
+      for (let i = 0; i < 3 && p; i++) {
+        const label = p.querySelector('[class*="name" i], [class*="label" i], span');
+        if (label && label.innerText) {
+          addParticipant(label.innerText.split("\n")[0].trim(), true);
+          break;
+        }
+        p = p.parentElement;
+      }
+    });
+  }
+
+  result.count = Object.keys(result.participants).length;
+  return result;
 }

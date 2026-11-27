@@ -1,6 +1,12 @@
-# Listas de alumnos (datos privados, no subir al repo)
+# Listas de alumnos y planillas (datos privados, no subir al repo)
 lista_alumnos.csv
 *.csv
+*.xlsx
+*.xls
+
+# Node / dependencias de desarrollo
+node_modules/
+package-lock.json
 
 # Sistemas operativos
 .DS_Store
@@ -13,4 +19,5 @@ desktop.ini
 *.code-workspace
 
 # ZIP de distribución (generado al empaquetar)
+AssistCheck.zip
 ZoomAttendanceTracker.zip
