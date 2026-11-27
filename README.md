@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/banner.jpg" alt="AssistCheck Banner" width="100%" />
+</p>
+
 # AssistCheck
 
 **AssistCheck** es una extensión  que automatiza la toma de asistencia para cualquier plataforma de videollamadas en el navegador web.
