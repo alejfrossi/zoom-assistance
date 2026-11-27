@@ -92,3 +92,11 @@ Al exportar, el archivo resultante contendrá:
   No, las extensiones de Chrome solo pueden interactuar con páginas abiertas dentro del propio navegador. Abrí la reunión en el navegador para usarla.
 - **¿Qué pasa con el resto de los datos de mi Excel?**  
   Se mantienen intactos. AssistCheck solo escribe en la columna de asistencia adyacente y en la celda de fecha, preservando todas las demás columnas, filas y hojas.
+
+---
+
+## Licencia y Propiedad Intelectual
+
+Copyright © 2026 Alejo Rossi. Todos los derechos reservados.  
+Este software y su código fuente son propiedad exclusiva del autor. Prohibida su copia, distribución o modificación no autorizada.
+
